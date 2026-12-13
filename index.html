@@ -22956,6 +22956,106 @@ c40Scene = function (n, g, w, h) {
     };
   };
 })();
+/* ============================================================
+   v54 · 档案卡"连队 ID"可编辑
+   点击档案卡顶部的连队名即可改成玩家自己的 ID，
+   回车/失焦保存，Esc 取消，写入 localStorage 长期保留。
+   ============================================================ */
+(function () {
+  var KEY = 'ironEcho.unitId';
+  var DEF = '近卫第 7 摩步连';
+  var NAME = DEF;
+  try { var v = localStorage.getItem(KEY); if (v && v.trim()) NAME = v; } catch (e) {}
+  window.UNIT_ID = NAME;
+
+  function persist(v) {
+    NAME = v; window.UNIT_ID = v;
+    try { localStorage.setItem(KEY, v); } catch (e) {}
+  }
+  function clean(s) {
+    s = (s || '').replace(/\s+/g, ' ').trim();
+    if (!s) s = DEF;
+    if (s.length > 18) s = s.slice(0, 18);
+    return s;
+  }
+
+  function edit(b) {
+    if (b.__editing) return;
+    b.__editing = 1;
+    var old = NAME;
+    var inp = document.createElement('input');
+    inp.type = 'text';
+    inp.value = old;
+    inp.maxLength = 18;
+    inp.spellcheck = false;
+    inp.style.cssText = 'display:block;width:100%;box-sizing:border-box;background:rgba(0,0,0,.25);border:0;' +
+      'border-bottom:1px solid rgba(230,160,44,.75);color:#f4efe4;font:inherit;letter-spacing:inherit;' +
+      'padding:2px 6px;outline:none;margin:0';
+    b.style.display = 'none';
+    b.parentNode.insertBefore(inp, b);
+    inp.focus();
+    inp.select();
+    var done = function (ok) {
+      if (b.__editing !== 1) return;
+      b.__editing = 0;
+      var nv = ok ? clean(inp.value) : old;
+      if (ok && nv !== old) {
+        persist(nv);
+        try { toast('连队 ID 已改为：' + nv); } catch (e) {}
+      }
+      try { if (b.isConnected) b.textContent = NAME; } catch (e) {}
+      try { b.style.display = ''; } catch (e) {}
+      try { if (inp.parentNode) inp.parentNode.removeChild(inp); } catch (e) {}
+      try { decorate(); } catch (e) {}
+    };
+    inp.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); done(true); }
+      else if (e.key === 'Escape') { e.preventDefault(); done(false); }
+      e.stopPropagation();
+    });
+    inp.addEventListener('blur', function () { done(true); });
+    inp.addEventListener('mousedown', function (e) { e.stopPropagation(); });
+  }
+
+  function decorate() {
+    var hero = document.getElementById('recHero');
+    if (!hero) return;
+    var b = hero.querySelector('.who b');
+    if (!b) return;
+    if (b.__editing) return;
+    b.textContent = NAME;
+    b.style.cursor = 'text';
+    b.title = '点击修改你的连队 ID';
+    if (!b.__uidBound) {
+      b.__uidBound = 1;
+      b.addEventListener('click', function (e) { e.stopPropagation(); edit(b); });
+    }
+    if (!hero.querySelector('.uidHint')) {
+      var h = document.createElement('span');
+      h.className = 'uidHint';
+      h.textContent = '✎ 点击名称可改 ID';
+      h.style.cssText = 'display:block;margin-top:6px;font:10px ui-monospace,monospace;letter-spacing:.14em;color:rgba(230,160,44,.62)';
+      var who = hero.querySelector('.who');
+      var em = who && who.querySelector('em');
+      if (em && em.parentNode) em.parentNode.insertBefore(h, em.nextSibling);
+      else if (who) who.appendChild(h);
+    }
+  }
+
+  var v54_build = buildRecord;
+  window.buildRecord = function () {
+    var r = v54_build.apply(null, arguments);
+    try { decorate(); } catch (e) {}
+    return r;
+  };
+
+  /* 打开档案页时再补一次（有些路径只显示不重建） */
+  document.addEventListener('click', function (e) {
+    var t = e.target;
+    if (!t || !t.closest) return;
+    if (t.closest('[data-open="record"], #navRecord, .recOpen')) setTimeout(function () { try { decorate(); } catch (err) {} }, 60);
+  }, true);
+})();
 
 </script>
 </body>
