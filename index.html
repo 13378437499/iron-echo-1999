@@ -23187,7 +23187,10 @@ var V55_IMG = [
     var url = 'url("' + V55_IMG[i] + '")';
     back.style.backgroundImage = url;
     /* 用 DOM 顺序而不是 z-index 抬升，否则会盖到 shade 与屏幕之上 */
-    if (shade.parentNode === wrap) wrap.insertBefore(back, shade);
+    if (back.parentNode) {
+      if (shade.parentNode === back.parentNode) back.parentNode.insertBefore(back, shade);
+      else back.parentNode.appendChild(back);
+    }
     back.style.animation = 'none';
     void back.offsetWidth;
     back.style.animation = 'v55pan 26s ease-out both';
@@ -23450,6 +23453,74 @@ var V55_IMG = [
       })(defs[i]);
     }
   }
+})();
+/* ============================================================
+   v56 · 主菜单满屏：背景铺满整个窗口，去掉左右黑边
+   - 菜单背景（城市画布 + 轮换照片 + 压暗层）从 1600x900 的 wrap 里搬到视口层
+   - wrap 只保留 UI，背景透明；缩放不再预留 26px 边距
+   - 子页面里那层 wrap 内模糊底图关掉，避免和满屏底图出现接缝
+   ============================================================ */
+(function () {
+  var menu = document.getElementById('menu');
+  var wrap = document.querySelector('#menu .wrap');
+  if (!menu || !wrap) return;
+
+  var css = [
+    '#menu{overflow:hidden;background:#050505}',
+    /* 背景层脱离 wrap，直接铺到视口 */
+    '#menu>#menuBg{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;z-index:0!important;object-fit:cover}',
+    '#menu>.v55bg{position:absolute;inset:0;z-index:1;background-size:cover;background-position:50% 45%}',
+    '#menu>.v55shade{position:absolute;inset:0;z-index:2}',
+    /* UI 层 */
+    '#menu .wrap{background:transparent!important;z-index:3;overflow:visible}',
+    '#menu .wrap>.screen{overflow:hidden}',
+    '#menu .screen .bfBg{opacity:0!important}',
+    '#menu.v56 #bfBg1{opacity:0!important}',
+    /* 视口比 16:9 更宽/更高时，用一层极淡的暗角收边 */
+    '#menu>.v56edge{position:absolute;inset:0;z-index:2;pointer-events:none;',
+    'background:radial-gradient(120% 120% at 50% 50%,rgba(0,0,0,0) 58%,rgba(0,0,0,.34) 100%)}'
+  ].join('');
+  var tag = document.createElement('style');
+  tag.id = 'v56css';
+  tag.textContent = css;
+  document.head.appendChild(tag);
+
+  /* 背景节点搬到 #menu，顺序：画布 → A → B → 压暗 → edge → wrap */
+  function pull(id) {
+    var el = document.getElementById(id);
+    if (el && el.parentNode !== menu) menu.insertBefore(el, wrap);
+    return el;
+  }
+  pull('menuBg');
+  pull('v55bgA');
+  pull('v55bgB');
+  var sh = document.querySelector('#menu .v55shade');
+  if (sh && sh.parentNode !== menu) menu.insertBefore(sh, wrap);
+
+  if (!document.querySelector('#menu>.v56edge')) {
+    var edge = document.createElement('div');
+    edge.className = 'v56edge';
+    menu.insertBefore(edge, wrap);
+  }
+  menu.classList.add('v56');
+
+  /* 缩放改成真正铺满：不留 26px 边距 */
+  window.fitMenu = function () {
+    var w = document.querySelector('#menu .wrap');
+    if (!w) return;
+    w.style.transform = 'none';
+    var s = Math.min(window.innerWidth / 1600, window.innerHeight / 900);
+    if (!(s > 0)) s = 1;
+    w.style.transform = 'scale(' + s.toFixed(4) + ')';
+  };
+  try { window.fitMenu(); } catch (e) {}
+
+  /* 视口变化时重算（原 resize 监听只处理了部分情况） */
+  window.addEventListener('resize', function () {
+    try {
+      if (document.getElementById('menu').style.display !== 'none') window.fitMenu();
+    } catch (e) {}
+  });
 })();
 
 </script>
