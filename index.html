@@ -5961,7 +5961,7 @@ function doShot(s, m, tgt) {
     }
   }
   // 命中判定
-  let chance = t.acc;
+  let chance = t.acc * (s.accMul || 1);
   if (!isInd) {
     chance *= 1 - 0.52 * clamp(dist / t.range, 0, 1);
     if (coverAt(tgt.x, tgt.y)) chance *= 0.66;
@@ -5975,7 +5975,7 @@ function doShot(s, m, tgt) {
     if (!isInd) pushFx({ k: 'miss', x: tgt.x + (Math.random() - .5) * 40, y: tgt.y + (Math.random() - .5) * 40, t: 0, life: .34 });
     return;
   }
-  const base = t.dmg * dmgMult(s, tgt) * buildingBonus(s) * (s.supp > .5 ? .8 : 1);
+  const base = t.dmg * dmgMult(s, tgt) * buildingBonus(s) * (s.supp > .5 ? .8 : 1) * (s.dmgMul || 1);
   if (isInd) {
     // 曲射：延迟落弹
     pushFx({ k: 'shell', x: tgt.x + (Math.random() - .5) * (t.splash * .5), y: tgt.y + (Math.random() - .5) * (t.splash * .5), t: 0, life: 1.15, dmg: base, r: t.splash, from: s, team: s.team, launched: 1.15 });
@@ -13960,7 +13960,8 @@ setInterval(function () {
   var allMine = objectives.length > 0;
   for (var q = 0; q < objectives.length; q++) if (objectives[q].owner !== TEAM_P) { allMine = false; break; }
   var aliveP = squads.filter(function (s) { return s.team === TEAM_P && squadAlive(s); }).length;
-  if (allMine && !STORY.ended) { STORY.ended = 1; storyWin(); return; }
+  if (typeof V53_TICK === 'function') { try { V53_TICK(); } catch (e) {} }
+  else if (allMine && !STORY.ended) { STORY.ended = 1; storyWin(); return; }
   if (aliveP === 0 && !STORY.ended) { STORY.ended = 1; storyLose(); }
 }, 100);
 
@@ -22655,6 +22656,307 @@ c40Scene = function (n, g, w, h) {
   setTimeout(v51FitZoom, 400);
   setTimeout(v51FitZoom, 1500);
 })();
+/* ============================================================
+   v53 · 战争故事重做
+   1) 每章任务链不同：夺取 / 坚守 / 抵达 / 清剿 / 硬撑
+   2) 简报沿用「作战简报」卡，追加本章情报，目标写成任务链
+   3) 结算后自动进入下一章（倒计时 8 秒，可中断）
+   4) 剧情降难度：敌军命中与伤害下调、敌方站位退到旗点外圈
+   5) 班组防卡死：卡住自动重寻路 + 兜底挪位
+   ============================================================ */
+(function () {
+  /* ---------------- 1. 任务链 ---------------- */
+  var STEPS = {
+    s1: [{ t: 'cap', i: [0, 1, 2], txt: '肃清 A / B / C 三处集合点，打通着陆场' }],
+    s2: [{ t: 'cap', i: [0], txt: '拿下电报局 A' },
+      { t: 'hold', i: [0], sec: 40, txt: '守住电报局 40 秒，等值班员翻出受理单' }],
+    s3: [{ t: 'cap', i: [0], txt: '控制 3 号跑道' },
+      { t: 'cap', i: [1], txt: '拿下塔台 B' }],
+    s4: [{ t: 'cap', i: [0], txt: '夺取泵站 A' },
+      { t: 'survive', sec: 50, txt: '油罐起火，原地顶住 50 秒' }],
+    s5: [{ t: 'cap', i: [0], txt: '拿下调度楼 A' },
+      { t: 'kill', n: 3, txt: '清掉回来灭口的枪手' }],
+    s6: [{ t: 'cap', i: [0, 1, 2], txt: '三处阵地全部到手' },
+      { t: 'hold', i: [0, 1, 2], sec: 70, txt: '守到天亮：70 秒内一处都不能丢' }],
+    s7: [{ t: 'reach', i: [0], txt: '摸到会让站 A' },
+      { t: 'cap', i: [0], txt: '扳下道岔，截停列车' }],
+    s8: [{ t: 'cap', i: [0], txt: '占领旧炮位 A' },
+      { t: 'reach', i: [1], txt: '从 B 下到地下入口' }],
+    s9: [{ t: 'kill', n: 2, txt: '拦下护卫' },
+      { t: 'cap', i: [0], txt: '截住联络车 A' }],
+    s10: [{ t: 'cap', i: [0], txt: '清空跑道 A' },
+      { t: 'cap', i: [1], txt: '封死停机坪 B，飞机不许起飞' }],
+    s11: [{ t: 'cap', i: [0], txt: '夺回电报局 A' },
+      { t: 'hold', i: [0], sec: 45, txt: '守住发报机 45 秒' }],
+    s12: [{ t: 'cap', i: [0], txt: '上到顶层发报室 A' },
+      { t: 'survive', sec: 70, txt: '守住楼梯，撑到 04:00' }]
+  };
+
+  /* ---------------- 2. 本章情报（每章不同） ---------------- */
+  var INTEL = {
+    s1: '着陆场是一条东西向的土路，三处集合点都在路边建筑群里。敌军只有一个不满编的守备排，火力点在 B 的中段。',
+    s2: '电报局临河，雨里视线不到 120 米。受理单在二楼值班室，值班员可能还在楼里——别把发报机打坏。',
+    s3: '跑道两侧是沼泽，只有塔台一条硬路。守军把机枪架在塔台二层，正面冲会吃亏。',
+    s4: '泵站在厂区西北，油罐区在东侧。一旦起火，浓烟会把整片厂区盖住，届时只能靠听声辨位。',
+    s5: '调度楼在松林高地顶上，坡陡，机枪班走侧面。楼里有一份编组单，拿走之前别把楼炸了。',
+    s6: '农庄三处阵地呈三角，中间是空地。敌人会从东、北两个方向压上来，别把三个班都堆在一个点。',
+    s7: '会让站在雪原村道旁，铁轨埋在雪下。雾大，先把侦察兵放出去，别让班走散。',
+    s8: '堑壕是一九一六年的老阵地，壕沟只有两米宽，大班通过会互相卡住。地下入口在 B 的西南角。',
+    s9: '黑土平原没有掩体，联络车停在公路边。先派侦察兵绕到车后，再由机枪班封住公路。',
+    s10: '还是那条跑道，这次停着一架 Ил-76。飞机预热只要二十分钟，动作慢一步就飞了。',
+    s11: '电报局三层，发报机在二层机房。电源不能断，机器不能打坏，人可以从后门摸进去。',
+    s12: '顶楼只有一个入口，楼梯窄。守住楼梯口，撑到 04:00，名单就在桌上。'
+  };
+
+  var V53 = { on: 0, steps: null, i: 0, t: 0, k0: 0, hudT: 0, tk: 0 };
+
+  function ekillsNow() {
+    var n = 0;
+    for (var i = 0; i < squads.length; i++) if (squads[i].team === TEAM_E && squadAlive(squads[i])) n++;
+    return n;
+  }
+  function stepCur() { return V53.steps ? V53.steps[V53.i] : null; }
+
+  function goalsHtml() {
+    var out = '', list = V53.steps || [];
+    for (var k = 0; k < list.length; k++) {
+      var st = list[k], done = k < V53.i, cur = k === V53.i, extra = '';
+      if (cur && (st.t === 'hold' || st.t === 'survive')) extra = '　' + Math.max(0, Math.ceil(st.sec - V53.t)) + ' 秒';
+      if (cur && st.t === 'kill') extra = '　' + Math.min(st.n, Math.max(0, V53.k0 - ekillsNow())) + '/' + st.n;
+      out += '<div class="' + (done ? 'ok' : '') + '">' + (done ? '✓ ' : (cur ? '▸ ' : '· ')) + st.txt + extra + '</div>';
+    }
+    return out || '<div>任务完成</div>';
+  }
+
+  window.storyHudGoals = function () {
+    var box = document.getElementById('storyGl');
+    if (!box) return;
+    box.innerHTML = goalsHtml();
+  };
+
+  function stepOk(st) {
+    var i, o;
+    if (st.t === 'cap') {
+      for (i = 0; i < st.i.length; i++) { o = objectives[st.i[i]]; if (!o || o.owner !== TEAM_P) return false; }
+      return true;
+    }
+    if (st.t === 'reach') {
+      o = objectives[st.i[0]];
+      if (!o) return false;
+      for (i = 0; i < squads.length; i++) {
+        var s = squads[i];
+        if (s.team !== TEAM_P || !squadAlive(s)) continue;
+        if (dst(s.x, s.y, o.x, o.y) < 120) return true;
+      }
+      return false;
+    }
+    if (st.t === 'hold') {
+      for (i = 0; i < st.i.length; i++) {
+        o = objectives[st.i[i]];
+        if (!o || o.owner !== TEAM_P) return false;
+        for (var j = 0; j < squads.length; j++) {
+          var e = squads[j];
+          if (e.team !== TEAM_E || !squadAlive(e)) continue;
+          if (dst(e.x, e.y, o.x, o.y) < 165) return false;
+        }
+      }
+      return V53.t >= st.sec;
+    }
+    if (st.t === 'survive') return V53.t >= st.sec;
+    if (st.t === 'kill') return (V53.k0 - ekillsNow()) >= st.n;
+    return false;
+  }
+
+  window.V53_TICK = function () {
+    V53.tk++;
+    if (!STORY.on || !STORY.ch || STORY.ended) return;
+    if (!V53.steps) return;
+    if (STORY.modal || paused) return;
+    var st = stepCur();
+    if (!st) return;
+    V53.t += 0.1;
+    if (stepOk(st)) {
+      V53.i += 1; V53.t = 0; V53.k0 = ekillsNow();
+      if (V53.i >= V53.steps.length) {
+        STORY.goals = ['任务完成'];
+        storyHudGoals();
+        STORY.ended = 1;
+        try { storyWin(); } catch (e) {}
+        return;
+      }
+      try { toast('任务完成：' + st.txt); } catch (e) {}
+      storyHudGoals();
+      return;
+    }
+    V53.hudT += 0.1;
+    if (V53.hudT > 0.5) { V53.hudT = 0; storyHudGoals(); }
+  };
+
+  /* ---------------- 3. 简报：沿用作战简报卡，追加情报 ---------------- */
+  var v53_card = (typeof v42ChapterCard === 'function') ? v42ChapterCard : null;
+  if (v53_card) {
+    window.v42ChapterCard = function (cb) {
+      var ch = STORY.ch;
+      if (ch && STEPS[ch.id]) ch.goals = STEPS[ch.id].map(function (s) { return s.txt; });
+      v53_card(cb);
+      try {
+        var el = document.getElementById('v42card');
+        if (!el || !ch) return;
+        var ft = el.querySelector('.ft');
+        var box = document.createElement('div');
+        box.className = 'gl';
+        box.innerHTML = '<b>情报</b><div style="line-height:1.85">' + (INTEL[ch.id] || '敌情不明，按侦察结果行动。') + '</div>';
+        if (ft && ft.parentNode) ft.parentNode.insertBefore(box, ft);
+        else el.querySelector('.in').appendChild(box);
+      } catch (e) {}
+    };
+  }
+
+  /* ---------------- 4. 难度与站位 ---------------- */
+  function tuneField() {
+    var pcx = 0, pcy = 0, pn = 0, i, s;
+    for (i = 0; i < squads.length; i++) {
+      s = squads[i];
+      if (s.team !== TEAM_P) continue;
+      pcx += s.x; pcy += s.y; pn++;
+    }
+    if (pn) { pcx /= pn; pcy /= pn; }
+    var eIdx = 0;
+    for (i = 0; i < squads.length; i++) {
+      s = squads[i];
+      if (s.team !== TEAM_E) continue;
+      s.accMul = 0.62; s.dmgMul = 0.62;
+      var o = objectives[Math.min(eIdx, objectives.length - 1)];
+      if (o) {
+        var dx = o.x - pcx, dy = o.y - pcy, L = Math.hypot(dx, dy) || 1;
+        var sp = freeSpot(o.x + dx / L * 165, o.y + dy / L * 165, 30);
+        s.x = sp.x; s.y = sp.y;
+        for (var m = 0; m < s.members.length; m++) { s.members[m].x = sp.x + (m - 1) * 12; s.members[m].y = sp.y; }
+      }
+      eIdx++;
+    }
+  }
+
+  var v53_start0 = storyStart;
+  storyStart = function (id) {
+    var ch = storyChDef(id);
+    V53.on = 1;
+    V53.steps = (ch && STEPS[ch.id]) ? STEPS[ch.id] : null;
+    V53.i = 0; V53.t = 0; V53.hudT = 0; V53.k0 = 0;
+    if (ch && V53.steps) ch.goals = V53.steps.map(function (s) { return s.txt; });
+    var r = v53_start0.apply(null, arguments);
+    try {
+      tuneField();
+      V53.k0 = ekillsNow();
+      STORY.goals = (V53.steps || []).map(function (s) { return s.txt; });
+      storyHudGoals();
+    } catch (e) {}
+    return r;
+  };
+
+  var v53_clean0 = storyCleanup;
+  storyCleanup = function () {
+    try {
+      var c = document.getElementById('v53auto');
+      if (c) c.style.display = 'none';
+    } catch (e) {}
+    V53.on = 0; V53.steps = null;
+    return v53_clean0.apply(null, arguments);
+  };
+
+  /* ---------------- 5. 自动续章 ---------------- */
+  var AUTO = { card: null, t: 0, el: null };
+  setInterval(function () {
+    var hide = function () {
+      AUTO.card = null; AUTO.t = 0;
+      if (AUTO.el) { AUTO.el.style.display = 'none'; }
+    };
+    if (!STORY.on) { hide(); return; }
+    var cutOn = false;
+    try { var ce = document.getElementById('storyCut'); cutOn = !!(ce && ce.classList.contains('on')); } catch (e) {}
+    if (cutOn) { hide(); return; }
+    var card = null, btn = null;
+    var pick = function (root, sel) {
+      if (!root) return null;
+      var b = root.querySelector(sel);
+      if (!b) return null;
+      return (b.textContent || '').indexOf('下一章') >= 0 ? b : null;
+    };
+    var d = document.getElementById('v48dbrf');
+    if (d && d.classList.contains('on')) { btn = pick(d, '#dbNext'); if (btn) card = d; }
+    var e = document.getElementById('storyEnd');
+    if (!card && e && e.classList.contains('on')) { btn = pick(e, '#stNext2'); if (btn) card = e; }
+    if (!card || !btn) { hide(); return; }
+    if (AUTO.card !== card) { AUTO.card = card; AUTO.t = 9; return; }
+    AUTO.t -= 1;
+    if (AUTO.t <= 0) {
+      AUTO.card = null;
+      if (AUTO.el) AUTO.el.style.display = 'none';
+      try { btn.click(); } catch (err) {}
+      return;
+    }
+    try {
+      if (!AUTO.el) {
+        AUTO.el = document.createElement('div');
+        AUTO.el.id = 'v53auto';
+        AUTO.el.style.cssText = 'position:fixed;left:50%;bottom:26px;transform:translateX(-50%);z-index:9400;' +
+          'font:12px ui-monospace,monospace;letter-spacing:.1em;color:#e7dfcc;background:rgba(20,16,12,.82);' +
+          'padding:7px 16px;border:1px solid rgba(201,162,39,.4);pointer-events:none';
+        document.body.appendChild(AUTO.el);
+      }
+      AUTO.el.textContent = AUTO.t + ' 秒后自动进入下一章　·　按「主菜单」可中断';
+      AUTO.el.style.display = 'block';
+    } catch (err) {}
+  }, 1000);
+
+  /* ---------------- 6. 班组防卡 ---------------- */
+  var STK = {};
+  setInterval(function () {
+    if (!STORY.on || !playing || paused) return;
+    for (var i = 0; i < squads.length; i++) {
+      var s = squads[i];
+      if (s.team !== TEAM_P || !squadAlive(s)) continue;
+      var hasPath = !!(s.path && s.path.length);
+      var k = s.id || (s.uid || (s.uid = 'q' + i + '_' + Math.floor(Math.random() * 9999)));
+      var last = STK[k] || (STK[k] = { x: s.x, y: s.y, t: 0, tries: 0 });
+      if (!hasPath) { last.x = s.x; last.y = s.y; last.t = 0; last.tries = 0; continue; }
+      if (dst(s.x, s.y, last.x, last.y) > 8) { last.t = 0; last.tries = 0; }
+      else {
+        last.t += 0.5;
+        if (last.t >= 1.5) {
+          last.t = 0; last.tries++;
+          var goal = s.goal || s.path[s.path.length - 1];
+          if (last.tries <= 2 && goal) {
+            var p = findPath(s.x, s.y, goal.x, goal.y);
+            if (p && p.length) s.path = p;
+          } else if (goal) {
+            last.tries = 0;
+            var nx = s.path[0] ? s.path[0].x : goal.x, ny = s.path[0] ? s.path[0].y : goal.y;
+            var ang = Math.atan2(ny - s.y, nx - s.x);
+            var sp = freeSpot(s.x + Math.cos(ang) * 46, s.y + Math.sin(ang) * 46, 20);
+            var dx = sp.x - s.x, dy = sp.y - s.y;
+            if (Math.hypot(dx, dy) > 4) {
+              s.x = sp.x; s.y = sp.y;
+              for (var m = 0; m < s.members.length; m++) { s.members[m].x += dx; s.members[m].y += dy; s.members[m].vx = 0; s.members[m].vy = 0; }
+              if (s.path.length > 1) s.path.shift();
+            }
+          }
+        }
+      }
+      last.x = s.x; last.y = s.y;
+    }
+  }, 500);
+
+  window.V53_DBG = function () {
+    return {
+      on: V53.on, hasSteps: !!V53.steps, i: V53.i, t: V53.t,
+      modal: STORY.modal, paused: paused, playing: playing, ended: STORY.ended,
+      ch: STORY.ch && STORY.ch.id, objs: objectives.map(function (o) { return o.owner; }),
+      stepTxt: stepCur() ? stepCur().txt : null, k0: V53.k0, tk: V53.tk
+    };
+  };
+})();
+
 </script>
 </body>
 </html>
